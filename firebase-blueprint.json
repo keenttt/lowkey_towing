@@ -1,0 +1,208 @@
+{
+  "entities": {
+    "TowingOrder": {
+      "title": "TowingOrder",
+      "description": "Emergency and specialty towing booking order for Malang Raya and Surabaya Raya.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the customer."
+        },
+        "userEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254,
+          "description": "Verified Gmail address of the customer."
+        },
+        "userName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Customer display name."
+        },
+        "userPhone": {
+          "type": "string",
+          "minLength": 9,
+          "maxLength": 20,
+          "pattern": "^[0-9+\\-\\s]+$",
+          "description": "Customer active phone / WhatsApp number."
+        },
+        "cityArea": {
+          "type": "string",
+          "enum": [
+            "Malang Raya",
+            "Surabaya Raya",
+            "Antar-Kota (Malang ↔ Surabaya)"
+          ],
+          "maxLength": 60,
+          "description": "Operational service area or intercity route."
+        },
+        "pickupAddress": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 300,
+          "description": "Pickup street address or toll kilometer marker."
+        },
+        "pickupCoords": {
+          "type": "object",
+          "description": "Optional GPS coordinates object { lat: number, lng: number } or null."
+        },
+        "dropoffAddress": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 300,
+          "description": "Destination workshop or dropoff address."
+        },
+        "dropoffCoords": {
+          "type": "object",
+          "description": "Optional destination GPS coordinates object { lat: number, lng: number } or null."
+        },
+        "distanceKm": {
+          "type": "number",
+          "description": "Estimated towing distance in kilometers (1 to 300)."
+        },
+        "truckType": {
+          "type": "string",
+          "enum": [
+            "Towing Gendong (Flatbed)",
+            "Towing Hidrolik (Low-Angle)"
+          ],
+          "maxLength": 60,
+          "description": "Selected towing fleet type."
+        },
+        "vehicleCondition": {
+          "type": "string",
+          "enum": [
+            "Normal / Bisa Didorong",
+            "Ban Terkunci / Rem Macet",
+            "Bekas Kecelakaan / Roda Patah"
+          ],
+          "maxLength": 80,
+          "description": "Current vehicle rolling condition determining equipment add-ons."
+        },
+        "vehicleDetail": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160,
+          "description": "Vehicle make/model and license plate number."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Additional access or location notes."
+        },
+        "estimatedPrice": {
+          "type": "number",
+          "description": "Total estimated fare in IDR (minimum 600000)."
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "pending",
+            "dispatched",
+            "completed",
+            "cancelled"
+          ],
+          "maxLength": 20,
+          "description": "Order lifecycle status."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": [
+        "userId",
+        "userEmail",
+        "userName",
+        "userPhone",
+        "cityArea",
+        "pickupAddress",
+        "pickupCoords",
+        "dropoffAddress",
+        "dropoffCoords",
+        "distanceKm",
+        "truckType",
+        "vehicleCondition",
+        "vehicleDetail",
+        "notes",
+        "estimatedPrice",
+        "status",
+        "createdAt"
+      ]
+    },
+    "CustomerReview": {
+      "title": "CustomerReview",
+      "description": "Public customer review and rating for LowKey towing service.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the reviewer."
+        },
+        "userName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Public display name of the reviewer."
+        },
+        "userPhoto": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Profile photo URL from Google Auth (or empty string)."
+        },
+        "rating": {
+          "type": "integer",
+          "description": "Star rating from 1 to 5."
+        },
+        "tags": {
+          "type": "array",
+          "description": "Quick review tags (max 4)."
+        },
+        "comment": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 250,
+          "description": "Customer review comment (max 250 chars)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": [
+        "userId",
+        "userName",
+        "userPhoto",
+        "rating",
+        "tags",
+        "comment",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/orders/{orderId}": {
+      "schema": {
+        "$ref": "#/entities/TowingOrder"
+      },
+      "description": "Private customer towing orders scoped by userId."
+    },
+    "/reviews/{reviewId}": {
+      "schema": {
+        "$ref": "#/entities/CustomerReview"
+      },
+      "description": "Public customer reviews readable by all visitors and writable by verified signed-in users."
+    }
+  }
+}

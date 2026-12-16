@@ -1,0 +1,226 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidCoords(coords) {
+      return coords == null || (
+        coords is map &&
+        coords.keys().hasAll(['lat', 'lng']) &&
+        coords.keys().hasOnly(['lat', 'lng']) &&
+        coords.lat is number &&
+        coords.lat >= -90 &&
+        coords.lat <= 90 &&
+        coords.lng is number &&
+        coords.lng >= -180 &&
+        coords.lng <= 180
+      );
+    }
+
+    function isValidOrderBase(data) {
+      return data.keys().hasAll([
+          'userId',
+          'userEmail',
+          'userName',
+          'userPhone',
+          'cityArea',
+          'pickupAddress',
+          'pickupCoords',
+          'dropoffAddress',
+          'dropoffCoords',
+          'distanceKm',
+          'truckType',
+          'vehicleCondition',
+          'vehicleDetail',
+          'notes',
+          'estimatedPrice',
+          'status',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId',
+          'userEmail',
+          'userName',
+          'userPhone',
+          'cityArea',
+          'pickupAddress',
+          'pickupCoords',
+          'dropoffAddress',
+          'dropoffCoords',
+          'distanceKm',
+          'truckType',
+          'vehicleCondition',
+          'vehicleDetail',
+          'notes',
+          'estimatedPrice',
+          'status',
+          'createdAt'
+        ]) &&
+        data.userId is string &&
+        isValidId(data.userId) &&
+        data.userId == request.auth.uid &&
+        data.userEmail is string &&
+        data.userEmail.size() >= 3 &&
+        data.userEmail.size() <= 254 &&
+        data.userEmail == request.auth.token.email &&
+        data.userName is string &&
+        data.userName.size() >= 1 &&
+        data.userName.size() <= 120 &&
+        data.userPhone is string &&
+        data.userPhone.size() >= 9 &&
+        data.userPhone.size() <= 20 &&
+        data.userPhone.matches('^[0-9+\\-\\s]+$') &&
+        data.cityArea is string &&
+        data.cityArea.size() <= 60 &&
+        data.cityArea in [
+          'Malang Raya',
+          'Surabaya Raya',
+          'Antar-Kota (Malang ↔ Surabaya)'
+        ] &&
+        data.pickupAddress is string &&
+        data.pickupAddress.size() >= 5 &&
+        data.pickupAddress.size() <= 300 &&
+        isValidCoords(data.pickupCoords) &&
+        data.dropoffAddress is string &&
+        data.dropoffAddress.size() >= 5 &&
+        data.dropoffAddress.size() <= 300 &&
+        isValidCoords(data.dropoffCoords) &&
+        data.distanceKm is number &&
+        data.distanceKm >= 1 &&
+        data.distanceKm <= 300 &&
+        data.truckType is string &&
+        data.truckType.size() <= 60 &&
+        data.truckType in [
+          'Towing Gendong (Flatbed)',
+          'Towing Hidrolik (Low-Angle)'
+        ] &&
+        data.vehicleCondition is string &&
+        data.vehicleCondition.size() <= 80 &&
+        data.vehicleCondition in [
+          'Normal / Bisa Didorong',
+          'Ban Terkunci / Rem Macet',
+          'Bekas Kecelakaan / Roda Patah'
+        ] &&
+        data.vehicleDetail is string &&
+        data.vehicleDetail.size() >= 3 &&
+        data.vehicleDetail.size() <= 160 &&
+        data.notes is string &&
+        data.notes.size() <= 300 &&
+        data.estimatedPrice is number &&
+        data.estimatedPrice >= 600000 &&
+        data.estimatedPrice <= 15000000 &&
+        data.status is string &&
+        data.status.size() <= 20 &&
+        data.status in ['pending', 'dispatched', 'completed', 'cancelled'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidReview(data) {
+      return data.keys().hasAll([
+          'userId',
+          'userName',
+          'userPhoto',
+          'rating',
+          'tags',
+          'comment',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId',
+          'userName',
+          'userPhoto',
+          'rating',
+          'tags',
+          'comment',
+          'createdAt'
+        ]) &&
+        data.userId is string &&
+        isValidId(data.userId) &&
+        data.userId == request.auth.uid &&
+        data.userName is string &&
+        data.userName.size() >= 1 &&
+        data.userName.size() <= 100 &&
+        data.userPhoto is string &&
+        data.userPhoto.size() <= 500 &&
+        data.rating is int &&
+        data.rating >= 1 &&
+        data.rating <= 5 &&
+        data.tags is list &&
+        data.tags.size() <= 4 &&
+        data.tags.hasOnly([
+          'Aman untuk mobil ceper',
+          'Respon cepat',
+          'Driver ramah',
+          'Alat lengkap'
+        ]) &&
+        data.comment is string &&
+        data.comment.size() >= 3 &&
+        data.comment.size() <= 250 &&
+        data.createdAt is timestamp;
+    }
+
+    // Connection probe document (read-only)
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // Towing orders: strictly private to owner
+    match /orders/{orderId} {
+      allow get: if isSignedIn() && isValidId(orderId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isEmailVerified() &&
+        isValidId(orderId) &&
+        isValidOrderBase(incoming()) &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time;
+      allow update: if isEmailVerified() &&
+        isValidId(orderId) &&
+        isValidOrderBase(incoming()) &&
+        existing().userId == request.auth.uid &&
+        existing().status == 'pending' &&
+        incoming().status == 'cancelled' &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+      allow delete: if false;
+    }
+
+    // Customer reviews: public read (no PII), verified Google user write
+    match /reviews/{reviewId} {
+      allow get: if isValidId(reviewId);
+      allow list: if true;
+      allow create: if isEmailVerified() &&
+        isValidId(reviewId) &&
+        isValidReview(incoming()) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isEmailVerified() &&
+        isValidId(reviewId) &&
+        existing().userId == request.auth.uid;
+    }
+  }
+}

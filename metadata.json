@@ -1,0 +1,6 @@
+{
+  "name": "LowKey Towing",
+  "description": "Layanan pemesanan towing darurat dan mobil ceper untuk wilayah Malang Raya, Surabaya Raya, dan rute antar-kota dengan kalkulator tarif transparan.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
