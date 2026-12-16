@@ -49,3 +49,23 @@
 .text-balance {
   text-wrap: balance;
 }
+
+.lowkey-leaflet-map.leaflet-container {
+  z-index: 10;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  background-color: #f5f5f5;
+}
+
+.lowkey-leaflet-map .leaflet-tile-pane {
+  filter: grayscale(0.65) contrast(1.04);
+}
+
+@media (prefers-color-scheme: dark) {
+  .lowkey-leaflet-map.leaflet-container {
+    background-color: #171717;
+  }
+
+  .lowkey-leaflet-map .leaflet-tile-pane {
+    filter: invert(1) hue-rotate(180deg) brightness(0.92) contrast(0.95) grayscale(0.75);
+  }
+}

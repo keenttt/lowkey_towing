@@ -1,17 +1,8 @@
-/// <reference types="google.maps" />
-// Uses @vis.gl/react-google-maps with Places API (New) and Routes API SDK wrappers
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  AdvancedMarker,
-  ColorScheme,
-  Map as GoogleMapCanvas,
-  Pin,
-  useMap,
-  useMapsLibrary,
-  type MapMouseEvent,
-} from '@vis.gl/react-google-maps';
+import 'leaflet/dist/leaflet.css';
+import L from 'leaflet';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { MapPin, Navigation, Route, Search, X } from 'lucide-react';
-import type { CityArea, Coordinates } from '../utils/towing';
+import { estimateHaversineKm, type CityArea, type Coordinates } from '../utils/towing';
 
 type PinTarget = 'pickup' | 'dropoff';
 
@@ -28,35 +19,46 @@ interface LocationMapPickerProps {
   onRouteDistanceKm: (km: number) => void;
 }
 
-const AREA_VIEWPORTS: Record<CityArea, { center: Coordinates; zoom: number }> = {
+interface NominatimSearchItem {
+  place_id: number;
+  display_name: string;
+  lat: string;
+  lon: string;
+}
+
+const AREA_VIEWPORTS: Record<
+  CityArea,
+  { center: Coordinates; zoom: number; viewbox: string }
+> = {
   'Malang Raya': {
     center: { lat: -7.96662, lng: 112.632632 },
     zoom: 12,
+    viewbox: '112.40,-7.75,112.85,-8.25',
   },
   'Surabaya Raya': {
     center: { lat: -7.257472, lng: 112.752088 },
     zoom: 12,
+    viewbox: '112.50,-7.10,112.90,-7.55',
   },
   'Antar-Kota (Malang ↔ Surabaya)': {
     center: { lat: -7.61, lng: 112.71 },
     zoom: 9,
+    viewbox: '112.35,-7.10,112.95,-8.25',
   },
 };
 
-function isQuotaError(err: unknown): boolean {
-  const msg =
-    err instanceof Error
-      ? `${err.name} ${err.message}`
-      : typeof err === 'object' && err !== null
-        ? JSON.stringify(err)
-        : String(err);
-  return (
-    msg.includes('RESOURCE_EXHAUSTED') ||
-    msg.includes('OVER_QUERY_LIMIT') ||
-    msg.includes('QuotaExceededError') ||
-    msg.includes('OverQuotaMapError') ||
-    msg.includes('429')
-  );
+function createPinIcon(label: 'J' | 'T'): L.DivIcon {
+  const isPickup = label === 'J';
+  const bg = isPickup ? '#0A0A0A' : '#FFFFFF';
+  const fg = isPickup ? '#FFFFFF' : '#0A0A0A';
+  const border = isPickup ? '#FFFFFF' : '#0A0A0A';
+
+  return L.divIcon({
+    className: 'lowkey-custom-pin',
+    html: `<div style="width:32px;height:32px;border-radius:9999px;background:${bg};color:${fg};border:2.5px solid ${border};box-shadow:0 4px 12px rgba(0,0,0,0.35);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:13px;font-family:Inter,sans-serif;">${label}</div>`,
+    iconSize: [32, 32],
+    iconAnchor: [16, 16],
+  });
 }
 
 function usePrefersDarkTheme(): boolean {
@@ -77,344 +79,6 @@ function usePrefersDarkTheme(): boolean {
   return isDark;
 }
 
-interface UseAutocompleteReturn {
-  suggestions: google.maps.places.AutocompleteSuggestion[];
-  isLoading: boolean;
-  error: Error | null;
-  retry: () => void;
-  resetSession: () => void;
-}
-
-function usePlacesAutocompleteSuggestions(
-  inputString: string,
-  biasCenter: Coordinates,
-): UseAutocompleteReturn {
-  const placesLib = useMapsLibrary('places');
-  const sessionTokenRef =
-    useRef<google.maps.places.AutocompleteSessionToken | null>(null);
-  const lastFetchedKeyRef = useRef<string | null>(null);
-
-  const [suggestions, setSuggestions] = useState<
-    google.maps.places.AutocompleteSuggestion[]
-  >([]);
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<Error | null>(null);
-  const [retryCount, setRetryCount] = useState(0);
-
-  const trimmed = inputString.trim();
-  const biasLat = biasCenter.lat;
-  const biasLng = biasCenter.lng;
-
-  useEffect(() => {
-    if (!placesLib) return;
-
-    if (trimmed.length < 2) {
-      lastFetchedKeyRef.current = null;
-      setSuggestions((prev) => (prev.length > 0 ? [] : prev));
-      setError(null);
-      setIsLoading(false);
-      return;
-    }
-
-    const requestKey = `${trimmed}::${biasLat},${biasLng}::${retryCount}`;
-    if (lastFetchedKeyRef.current === requestKey) return;
-
-    let cancelled = false;
-    let completed = false;
-
-    const timerId = window.setTimeout(() => {
-      if (cancelled) return;
-      lastFetchedKeyRef.current = requestKey;
-
-      const { AutocompleteSessionToken, AutocompleteSuggestion } = placesLib;
-      if (!sessionTokenRef.current) {
-        sessionTokenRef.current = new AutocompleteSessionToken();
-      }
-
-      const request: google.maps.places.AutocompleteRequest = {
-        input: trimmed,
-        sessionToken: sessionTokenRef.current,
-        includedRegionCodes: ['id'],
-        language: 'id',
-        region: 'id',
-        locationBias: {
-          center: { lat: biasLat, lng: biasLng },
-          radius: 50000,
-        },
-      };
-
-      setIsLoading(true);
-      setError(null);
-
-      AutocompleteSuggestion.fetchAutocompleteSuggestions(request)
-        .then((res) => {
-          if (cancelled) return;
-          completed = true;
-          setSuggestions(res.suggestions);
-          setIsLoading(false);
-        })
-        .catch((err: unknown) => {
-          if (cancelled) return;
-          completed = true;
-          setSuggestions([]);
-          setIsLoading(false);
-          if (isQuotaError(err)) {
-            window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-          }
-          setError(err instanceof Error ? err : new Error(String(err)));
-        });
-    }, 280);
-
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timerId);
-      if (!completed) {
-        if (lastFetchedKeyRef.current === requestKey) {
-          lastFetchedKeyRef.current = null;
-        }
-        setIsLoading(false);
-      }
-    };
-  }, [placesLib, trimmed, biasLat, biasLng, retryCount]);
-
-  const retry = useCallback(() => {
-    lastFetchedKeyRef.current = null;
-    setError(null);
-    setRetryCount((c) => c + 1);
-  }, []);
-
-  const resetSession = useCallback(() => {
-    sessionTokenRef.current = null;
-    lastFetchedKeyRef.current = null;
-    setError(null);
-    setSuggestions([]);
-    setIsLoading(false);
-  }, []);
-
-  return {
-    suggestions,
-    isLoading,
-    error,
-    retry,
-    resetSession,
-  };
-}
-
-function MapViewportSync({
-  cityArea,
-  pickupCoords,
-  dropoffCoords,
-}: {
-  cityArea: CityArea;
-  pickupCoords: Coordinates | null;
-  dropoffCoords: Coordinates | null;
-}) {
-  const map = useMap();
-  const prevAreaRef = useRef<CityArea>(cityArea);
-  const prevPickupKeyRef = useRef<string | null>(null);
-  const prevDropoffKeyRef = useRef<string | null>(null);
-
-  useEffect(() => {
-    if (!map) return;
-    if (prevAreaRef.current !== cityArea) {
-      prevAreaRef.current = cityArea;
-      if (!pickupCoords && !dropoffCoords) {
-        const vp = AREA_VIEWPORTS[cityArea];
-        map.panTo(vp.center);
-        map.setZoom(vp.zoom);
-      }
-    }
-  }, [map, cityArea, pickupCoords, dropoffCoords]);
-
-  useEffect(() => {
-    if (!map || !pickupCoords) return;
-    const key = `${pickupCoords.lat},${pickupCoords.lng}`;
-    if (prevPickupKeyRef.current !== key) {
-      prevPickupKeyRef.current = key;
-      if (!dropoffCoords) {
-        map.panTo(pickupCoords);
-        if ((map.getZoom() ?? 12) < 14) {
-          map.setZoom(14);
-        }
-      }
-    }
-  }, [map, pickupCoords, dropoffCoords]);
-
-  useEffect(() => {
-    if (!map || !dropoffCoords) return;
-    const key = `${dropoffCoords.lat},${dropoffCoords.lng}`;
-    if (prevDropoffKeyRef.current !== key) {
-      prevDropoffKeyRef.current = key;
-      if (!pickupCoords) {
-        map.panTo(dropoffCoords);
-        if ((map.getZoom() ?? 12) < 14) {
-          map.setZoom(14);
-        }
-      }
-    }
-  }, [map, pickupCoords, dropoffCoords]);
-
-  return null;
-}
-
-type ComputeRoutesPromise = ReturnType<typeof google.maps.routes.Route.computeRoutes>;
-
-function RoutePolylineAndDistance({
-  origin,
-  destination,
-  strokeColor,
-  onDistanceKm,
-  onRouteStatus,
-}: {
-  origin: Coordinates | null;
-  destination: Coordinates | null;
-  strokeColor: string;
-  onDistanceKm: (km: number) => void;
-  onRouteStatus: (status: string | null) => void;
-}) {
-  const map = useMap();
-  const routesLib = useMapsLibrary('routes');
-  const polylinesRef = useRef<google.maps.Polyline[]>([]);
-  const lastFetchedKeyRef = useRef<string | null>(null);
-  const inFlightRef = useRef<{
-    key: string;
-    promise: ComputeRoutesPromise;
-  } | null>(null);
-
-  const onDistanceKmRef = useRef(onDistanceKm);
-  onDistanceKmRef.current = onDistanceKm;
-  const onRouteStatusRef = useRef(onRouteStatus);
-  onRouteStatusRef.current = onRouteStatus;
-
-  const originLat = origin?.lat ?? null;
-  const originLng = origin?.lng ?? null;
-  const destLat = destination?.lat ?? null;
-  const destLng = destination?.lng ?? null;
-
-  useEffect(() => {
-    polylinesRef.current.forEach((p) => {
-      p.setOptions({ strokeColor });
-    });
-  }, [strokeColor]);
-
-  useEffect(() => {
-    if (
-      !routesLib ||
-      !map ||
-      originLat === null ||
-      originLng === null ||
-      destLat === null ||
-      destLng === null
-    ) {
-      polylinesRef.current.forEach((p) => p.setMap(null));
-      polylinesRef.current = [];
-      if (originLat === null || destLat === null) {
-        lastFetchedKeyRef.current = null;
-        onRouteStatusRef.current(null);
-      }
-      return;
-    }
-
-    const requestKey = `${originLat},${originLng}->${destLat},${destLng}`;
-    if (lastFetchedKeyRef.current === requestKey) {
-      polylinesRef.current.forEach((p) => {
-        if (p.getMap() !== map) p.setMap(map);
-      });
-      return;
-    }
-
-    let cancelled = false;
-    const reusesInFlight = inFlightRef.current?.key === requestKey;
-    let activePromise: ComputeRoutesPromise;
-
-    if (reusesInFlight && inFlightRef.current) {
-      activePromise = inFlightRef.current.promise;
-    } else {
-      polylinesRef.current.forEach((p) => p.setMap(null));
-      polylinesRef.current = [];
-      lastFetchedKeyRef.current = null;
-
-      const request: google.maps.routes.ComputeRoutesRequest = {
-        origin: { lat: originLat, lng: originLng },
-        destination: { lat: destLat, lng: destLng },
-        travelMode: 'DRIVING',
-        fields: ['path', 'distanceMeters', 'viewport'],
-      };
-
-      activePromise = routesLib.Route.computeRoutes(request);
-      inFlightRef.current = { key: requestKey, promise: activePromise };
-    }
-
-    onRouteStatusRef.current('Menghitung jarak rute jalan raya...');
-
-    activePromise
-      .then(({ routes }) => {
-        if (cancelled) return;
-        if (inFlightRef.current?.key === requestKey) {
-          inFlightRef.current = null;
-        }
-        lastFetchedKeyRef.current = requestKey;
-
-        if (!routes || routes.length === 0) {
-          onRouteStatusRef.current(
-            'Rute kendaraan tidak ditemukan. Anda dapat menyesuaikan jarak secara manual.',
-          );
-          return;
-        }
-
-        const route = routes[0];
-        const newPolylines = route.createPolylines();
-        newPolylines.forEach((polyline: google.maps.Polyline) => {
-          polyline.setOptions({
-            strokeColor,
-            strokeOpacity: 0.9,
-            strokeWeight: 5,
-          });
-          polyline.setMap(map);
-        });
-        polylinesRef.current = newPolylines;
-
-        if (route.viewport) {
-          map.fitBounds(route.viewport, 48);
-        }
-
-        if (typeof route.distanceMeters === 'number' && route.distanceMeters > 0) {
-          const km = Math.max(1, Math.min(300, Math.round(route.distanceMeters / 1000)));
-          onDistanceKmRef.current(km);
-          onRouteStatusRef.current(`Rute jalan raya terhitung otomatis: ${km} km`);
-        } else {
-          onRouteStatusRef.current(null);
-        }
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        if (inFlightRef.current?.key === requestKey) {
-          inFlightRef.current = null;
-        }
-        lastFetchedKeyRef.current = requestKey;
-        if (isQuotaError(err)) {
-          window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-        }
-        onRouteStatusRef.current(
-          'Jarak otomatis belum tersedia untuk titik ini. Silakan atur slider jarak manual.',
-        );
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [routesLib, map, originLat, originLng, destLat, destLng, strokeColor]);
-
-  useEffect(() => {
-    return () => {
-      polylinesRef.current.forEach((p) => p.setMap(null));
-      polylinesRef.current = [];
-    };
-  }, []);
-
-  return null;
-}
-
 export function LocationMapPicker({
   cityArea,
   pickupCoords,
@@ -423,114 +87,368 @@ export function LocationMapPicker({
   onRouteDistanceKm,
 }: LocationMapPickerProps) {
   const isDark = usePrefersDarkTheme();
-  const placesLib = useMapsLibrary('places');
+  const mapContainerRef = useRef<HTMLDivElement | null>(null);
+  const mapInstanceRef = useRef<L.Map | null>(null);
+  const pickupMarkerRef = useRef<L.Marker | null>(null);
+  const dropoffMarkerRef = useRef<L.Marker | null>(null);
+  const routeLineRef = useRef<L.Polyline | null>(null);
+  const prevAreaRef = useRef<CityArea>(cityArea);
 
   const [activeTarget, setActiveTarget] = useState<PinTarget>('pickup');
+  const activeTargetRef = useRef<PinTarget>(activeTarget);
+  activeTargetRef.current = activeTarget;
+
+  const onSelectPointRef = useRef(onSelectPoint);
+  onSelectPointRef.current = onSelectPoint;
+
+  const onRouteDistanceKmRef = useRef(onRouteDistanceKm);
+  onRouteDistanceKmRef.current = onRouteDistanceKm;
+
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<NominatimSearchItem[]>([]);
+  const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [routeStatus, setRouteStatus] = useState<string | null>(null);
-  const [fetchingPlace, setFetchingPlace] = useState(false);
 
-  const defaultViewport = useMemo(() => AREA_VIEWPORTS[cityArea], [cityArea]);
+  const viewport = useMemo(() => AREA_VIEWPORTS[cityArea], [cityArea]);
 
-  const { suggestions, isLoading, error, retry, resetSession } =
-    usePlacesAutocompleteSuggestions(searchQuery, defaultViewport.center);
+  const reverseLookupAddress = async (
+    target: PinTarget,
+    coords: Coordinates,
+  ): Promise<void> => {
+    const fallbackLabel = `Pin Peta (${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)})`;
+    onSelectPointRef.current(target, coords, fallbackLabel, false);
 
-  const handleMapClick = useCallback(
-    (event: MapMouseEvent) => {
-      const latLng = event.detail.latLng;
-      if (!latLng) return;
-
-      const coords: Coordinates = {
-        lat: Number(latLng.lat.toFixed(6)),
-        lng: Number(latLng.lng.toFixed(6)),
-      };
-      const fallbackLabel = `Pin Peta (${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)})`;
-      onSelectPoint(activeTarget, coords, fallbackLabel, false);
-    },
-    [activeTarget, onSelectPoint],
-  );
-
-  const handleMarkerDragEnd = useCallback(
-    (target: PinTarget, e: google.maps.MapMouseEvent) => {
-      if (!e.latLng) return;
-      const coords: Coordinates = {
-        lat: Number(e.latLng.lat().toFixed(6)),
-        lng: Number(e.latLng.lng().toFixed(6)),
-      };
-      const fallbackLabel = `Pin Peta (${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)})`;
-      onSelectPoint(target, coords, fallbackLabel, false);
-    },
-    [onSelectPoint],
-  );
-
-  const handleSelectSuggestion = async (
-    suggestion: google.maps.places.AutocompleteSuggestion,
-  ) => {
-    if (!placesLib || !suggestion.placePrediction) return;
-    setSearchError(null);
-    setFetchingPlace(true);
     try {
-      const place = suggestion.placePrediction.toPlace();
-      await place.fetchFields({
-        fields: ['displayName', 'formattedAddress', 'location', 'viewport'],
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 4000);
+      const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${coords.lat}&lon=${coords.lng}&accept-language=id`;
+      const res = await fetch(url, { signal: controller.signal });
+      window.clearTimeout(timeoutId);
+      if (!res.ok) return;
+      const data = (await res.json()) as { display_name?: string };
+      if (data.display_name && data.display_name.trim().length >= 5) {
+        onSelectPointRef.current(
+          target,
+          coords,
+          data.display_name.split(',').slice(0, 4).join(', ').trim(),
+          false,
+        );
+      }
+    } catch {
+      // Fallback coordinates label is already set cleanly
+    }
+  };
+
+  // Initialize Leaflet map once
+  useEffect(() => {
+    if (!mapContainerRef.current || mapInstanceRef.current) return;
+
+    const initial = AREA_VIEWPORTS[cityArea];
+    const map = L.map(mapContainerRef.current, {
+      center: [initial.center.lat, initial.center.lng],
+      zoom: initial.zoom,
+      zoomControl: true,
+    });
+
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OpenStreetMap contributors',
+      maxZoom: 19,
+    }).addTo(map);
+
+    map.on('click', (e: L.LeafletMouseEvent) => {
+      const coords: Coordinates = {
+        lat: Number(e.latlng.lat.toFixed(6)),
+        lng: Number(e.latlng.lng.toFixed(6)),
+      };
+      void reverseLookupAddress(activeTargetRef.current, coords);
+    });
+
+    mapInstanceRef.current = map;
+
+    return () => {
+      map.remove();
+      mapInstanceRef.current = null;
+      pickupMarkerRef.current = null;
+      dropoffMarkerRef.current = null;
+      routeLineRef.current = null;
+    };
+  }, []);
+
+  // Re-center map when operational area switches and pins are not placed yet
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!map) return;
+    if (prevAreaRef.current !== cityArea) {
+      prevAreaRef.current = cityArea;
+      if (!pickupCoords && !dropoffCoords) {
+        map.setView([viewport.center.lat, viewport.center.lng], viewport.zoom);
+      }
+    }
+  }, [cityArea, viewport, pickupCoords, dropoffCoords]);
+
+  // Sync pickup marker
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!map) return;
+
+    if (!pickupCoords) {
+      if (pickupMarkerRef.current) {
+        pickupMarkerRef.current.remove();
+        pickupMarkerRef.current = null;
+      }
+      return;
+    }
+
+    if (!pickupMarkerRef.current) {
+      const marker = L.marker([pickupCoords.lat, pickupCoords.lng], {
+        icon: createPinIcon('J'),
+        draggable: true,
+        title: 'Titik Jemput (Geser untuk menyesuaikan)',
+      }).addTo(map);
+
+      marker.on('dragend', () => {
+        const pos = marker.getLatLng();
+        const coords: Coordinates = {
+          lat: Number(pos.lat.toFixed(6)),
+          lng: Number(pos.lng.toFixed(6)),
+        };
+        void reverseLookupAddress('pickup', coords);
       });
 
-      const loc = place.location;
-      if (!loc) {
-        setSearchError('Koordinat lokasi tidak ditemukan. Klik langsung pada peta.');
-        return;
+      pickupMarkerRef.current = marker;
+    } else {
+      pickupMarkerRef.current.setLatLng([pickupCoords.lat, pickupCoords.lng]);
+    }
+
+    if (!dropoffCoords) {
+      map.setView([pickupCoords.lat, pickupCoords.lng], Math.max(map.getZoom(), 14));
+    }
+  }, [pickupCoords, dropoffCoords]);
+
+  // Sync dropoff marker
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!map) return;
+
+    if (!dropoffCoords) {
+      if (dropoffMarkerRef.current) {
+        dropoffMarkerRef.current.remove();
+        dropoffMarkerRef.current = null;
       }
+      return;
+    }
 
-      const coords: Coordinates = {
-        lat: Number(loc.lat().toFixed(6)),
-        lng: Number(loc.lng().toFixed(6)),
-      };
+    if (!dropoffMarkerRef.current) {
+      const marker = L.marker([dropoffCoords.lat, dropoffCoords.lng], {
+        icon: createPinIcon('T'),
+        draggable: true,
+        title: 'Alamat Tujuan (Geser untuk menyesuaikan)',
+      }).addTo(map);
 
-      const displayName = place.displayName?.trim() || '';
-      const formattedAddress = place.formattedAddress?.trim() || '';
-      const label =
-        displayName &&
-        formattedAddress &&
-        !formattedAddress.toLowerCase().includes(displayName.toLowerCase())
-          ? `${displayName}, ${formattedAddress}`
-          : formattedAddress ||
-            displayName ||
-            suggestion.placePrediction.text.text ||
-            `Pin Peta (${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)})`;
+      marker.on('dragend', () => {
+        const pos = marker.getLatLng();
+        const coords: Coordinates = {
+          lat: Number(pos.lat.toFixed(6)),
+          lng: Number(pos.lng.toFixed(6)),
+        };
+        void reverseLookupAddress('dropoff', coords);
+      });
 
-      onSelectPoint(activeTarget, coords, label, true);
-      setSearchQuery('');
-      resetSession();
+      dropoffMarkerRef.current = marker;
+    } else {
+      dropoffMarkerRef.current.setLatLng([dropoffCoords.lat, dropoffCoords.lng]);
+    }
 
-      if (activeTarget === 'pickup' && !dropoffCoords) {
-        setActiveTarget('dropoff');
+    if (!pickupCoords) {
+      map.setView([dropoffCoords.lat, dropoffCoords.lng], Math.max(map.getZoom(), 14));
+    }
+  }, [dropoffCoords, pickupCoords]);
+
+  // Compute driving route (OSRM free public API + Haversine fallback)
+  const pickupLat = pickupCoords?.lat ?? null;
+  const pickupLng = pickupCoords?.lng ?? null;
+  const dropoffLat = dropoffCoords?.lat ?? null;
+  const dropoffLng = dropoffCoords?.lng ?? null;
+
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!map) return;
+
+    if (
+      pickupLat === null ||
+      pickupLng === null ||
+      dropoffLat === null ||
+      dropoffLng === null
+    ) {
+      if (routeLineRef.current) {
+        routeLineRef.current.remove();
+        routeLineRef.current = null;
       }
-    } catch (err: unknown) {
-      if (isQuotaError(err)) {
-        window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-      }
-      setSearchError('Gagal memuat detail lokasi. Silakan ketik alamat atau klik peta langsung.');
-    } finally {
-      setFetchingPlace(false);
+      setRouteStatus(null);
+      return;
+    }
+
+    const lineColor = isDark ? '#FFFFFF' : '#0A0A0A';
+    if (routeLineRef.current) {
+      routeLineRef.current.setStyle({ color: lineColor });
+    }
+
+    let cancelled = false;
+    const controller = new AbortController();
+    setRouteStatus('Menghitung jarak rute...');
+
+    const url = `https://router.project-osrm.org/route/v1/driving/${pickupLng},${pickupLat};${dropoffLng},${dropoffLat}?overview=full&geometries=geojson`;
+
+    fetch(url, { signal: controller.signal })
+      .then((res) => {
+        if (!res.ok) throw new Error('OSRM unavailable');
+        return res.json() as Promise<{
+          routes?: Array<{
+            distance: number;
+            geometry?: { coordinates: [number, number][] };
+          }>;
+        }>;
+      })
+      .then((data) => {
+        if (cancelled) return;
+        const route = data.routes?.[0];
+        if (!route || !route.geometry?.coordinates?.length) {
+          throw new Error('No route geometry');
+        }
+
+        const latLngs: [number, number][] = route.geometry.coordinates.map(
+          ([lng, lat]) => [lat, lng],
+        );
+
+        if (routeLineRef.current) {
+          routeLineRef.current.remove();
+        }
+        const polyline = L.polyline(latLngs, {
+          color: lineColor,
+          weight: 4,
+          opacity: 0.9,
+        }).addTo(map);
+        routeLineRef.current = polyline;
+        map.fitBounds(polyline.getBounds(), { padding: [36, 36] });
+
+        const km = Math.max(1, Math.min(300, Math.round(route.distance / 1000)));
+        onRouteDistanceKmRef.current(km);
+        setRouteStatus(`Rute jalan raya terhitung: ${km} km`);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        const fallbackPoints: [number, number][] = [
+          [pickupLat, pickupLng],
+          [dropoffLat, dropoffLng],
+        ];
+        if (routeLineRef.current) {
+          routeLineRef.current.remove();
+        }
+        const polyline = L.polyline(fallbackPoints, {
+          color: lineColor,
+          weight: 3,
+          dashArray: '6, 6',
+          opacity: 0.85,
+        }).addTo(map);
+        routeLineRef.current = polyline;
+        map.fitBounds(polyline.getBounds(), { padding: [36, 36] });
+
+        const km = estimateHaversineKm(
+          { lat: pickupLat, lng: pickupLng },
+          { lat: dropoffLat, lng: dropoffLng },
+        );
+        onRouteDistanceKmRef.current(km);
+        setRouteStatus(`Estimasi jarak peta: ${km} km`);
+      });
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [pickupLat, pickupLng, dropoffLat, dropoffLng, isDark]);
+
+  // Debounced OpenStreetMap Nominatim search
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (trimmed.length < 3) {
+      setSearchResults([]);
+      setSearchLoading(false);
+      setSearchError(null);
+      return;
+    }
+
+    let cancelled = false;
+    const controller = new AbortController();
+
+    const timerId = window.setTimeout(() => {
+      setSearchLoading(true);
+      setSearchError(null);
+      const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&countrycodes=id&limit=5&accept-language=id&viewbox=${encodeURIComponent(
+        viewport.viewbox,
+      )}&q=${encodeURIComponent(trimmed)}`;
+
+      fetch(url, { signal: controller.signal })
+        .then((res) => {
+          if (!res.ok) throw new Error('Search failed');
+          return res.json() as Promise<NominatimSearchItem[]>;
+        })
+        .then((items) => {
+          if (cancelled) return;
+          setSearchResults(items);
+          setSearchLoading(false);
+        })
+        .catch((err: unknown) => {
+          if (cancelled) return;
+          if (err instanceof DOMException && err.name === 'AbortError') return;
+          setSearchResults([]);
+          setSearchLoading(false);
+          setSearchError(
+            'Pencarian alamat sedang sibuk. Anda dapat klik langsung di peta atau ketik alamat manual.',
+          );
+        });
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timerId);
+      controller.abort();
+    };
+  }, [searchQuery, viewport.viewbox]);
+
+  const handleSelectSearchResult = (item: NominatimSearchItem) => {
+    const lat = Number(Number(item.lat).toFixed(6));
+    const lng = Number(Number(item.lon).toFixed(6));
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+
+    const coords: Coordinates = { lat, lng };
+    const cleanLabel = item.display_name.split(',').slice(0, 4).join(', ').trim();
+
+    onSelectPoint(activeTarget, coords, cleanLabel, true);
+    setSearchQuery('');
+    setSearchResults([]);
+
+    if (mapInstanceRef.current) {
+      mapInstanceRef.current.setView([lat, lng], 15);
+    }
+    if (activeTarget === 'pickup' && !dropoffCoords) {
+      setActiveTarget('dropoff');
     }
   };
 
   return (
     <div className="rounded-2xl bg-[#F5F5F5] dark:bg-[#171717] border border-[#E5E5E5] dark:border-[#262626] p-4 space-y-3.5">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-        <div>
-          <p className="text-sm font-bold flex items-center gap-2">
-            <MapPin className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>Pilih Titik Jemput &amp; Tujuan di Peta</span>
-          </p>
-          <p className="text-xs text-[#525252] dark:text-[#A3A3A3] mt-0.5">
-            Cari nama jalan/bengkel atau klik langsung di peta untuk memasang pin.
-          </p>
-        </div>
+      <div>
+        <p className="text-sm font-bold flex items-center gap-2">
+          <MapPin className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span>Pilih Titik Jemput &amp; Tujuan di Peta</span>
+        </p>
+        <p className="text-xs text-[#525252] dark:text-[#A3A3A3] mt-0.5">
+          Cari nama jalan/area atau klik langsung pada peta OpenStreetMap untuk memasang pin.
+        </p>
       </div>
 
-      {/* Mode Selector: Jemput vs Tujuan */}
+      {/* Mode Selector */}
       <div
         className="grid grid-cols-2 gap-2"
         role="group"
@@ -565,7 +483,7 @@ export function LocationMapPicker({
         </button>
       </div>
 
-      {/* Search Bar (Places API New AutocompleteSuggestion) */}
+      {/* Search Bar */}
       <div className="relative">
         <div className="relative flex items-center">
           <Search
@@ -575,19 +493,16 @@ export function LocationMapPicker({
           <input
             type="text"
             value={searchQuery}
-            onChange={(e) => {
-              setSearchQuery(e.target.value);
-              setSearchError(null);
-            }}
+            onChange={(e) => setSearchQuery(e.target.value)}
             aria-label={
               activeTarget === 'pickup'
-                ? 'Cari lokasi titik jemput di Google Maps'
-                : 'Cari lokasi alamat tujuan di Google Maps'
+                ? 'Cari lokasi titik jemput di peta'
+                : 'Cari lokasi alamat tujuan di peta'
             }
             placeholder={
               activeTarget === 'pickup'
                 ? 'Cari lokasi jemput (misal: Jl. Soekarno Hatta Malang)...'
-                : 'Cari lokasi tujuan/bengkel (misal: Auto2000 Surabaya)...'
+                : 'Cari lokasi tujuan (misal: Tunjungan Plaza Surabaya)...'
             }
             className="w-full min-h-[48px] pl-10 pr-10 rounded-xl bg-[#FFFFFF] dark:bg-[#0A0A0A] border border-[#E5E5E5] dark:border-[#262626] text-sm placeholder:text-[#525252] dark:placeholder:text-[#A3A3A3] focus:outline-none focus:border-[#0A0A0A] dark:focus:border-[#FFFFFF]"
           />
@@ -597,7 +512,7 @@ export function LocationMapPicker({
               aria-label="Hapus pencarian lokasi"
               onClick={() => {
                 setSearchQuery('');
-                resetSession();
+                setSearchResults([]);
               }}
               className="absolute right-1 min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg hover:opacity-75 cursor-pointer"
             >
@@ -606,134 +521,60 @@ export function LocationMapPicker({
           )}
         </div>
 
-        {(isLoading || fetchingPlace) && (
+        {searchLoading && (
           <p className="text-xs text-[#525252] dark:text-[#A3A3A3] mt-1.5">
-            {fetchingPlace ? 'Mengambil titik koordinat lokasi...' : 'Mencari saran alamat...'}
+            Mencari alamat...
           </p>
         )}
 
-        {(error || searchError) && (
-          <div
+        {searchError && (
+          <p
             role="alert"
-            className="mt-1.5 text-xs font-medium flex items-center justify-between gap-2 rounded-lg border border-[#0A0A0A] dark:border-[#FFFFFF] bg-[#FFFFFF] dark:bg-[#0A0A0A] px-3 py-2"
+            className="mt-1.5 text-xs font-medium rounded-lg border border-[#0A0A0A] dark:border-[#FFFFFF] bg-[#FFFFFF] dark:bg-[#0A0A0A] px-3 py-2"
           >
-            <span>{searchError || 'Pencarian lokasi gagal dimuat.'}</span>
-            {error && (
-              <button
-                type="button"
-                onClick={retry}
-                className="underline font-semibold shrink-0 cursor-pointer"
-              >
-                Coba lagi
-              </button>
-            )}
-          </div>
+            {searchError}
+          </p>
         )}
 
-        {suggestions.length > 0 && (
+        {searchResults.length > 0 && (
           <ul
             role="listbox"
             aria-label="Hasil pencarian alamat"
             className="mt-1.5 rounded-xl border border-[#E5E5E5] dark:border-[#262626] bg-[#FFFFFF] dark:bg-[#0A0A0A] divide-y divide-[#E5E5E5] dark:divide-[#262626] max-h-56 overflow-y-auto shadow-md"
           >
-            {suggestions.map((suggestion) => {
-              const pred = suggestion.placePrediction;
-              if (!pred) return null;
-              return (
-                <li key={pred.placeId || pred.text.text}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void handleSelectSuggestion(suggestion);
-                    }}
-                    className="w-full min-h-[48px] px-3.5 py-2.5 text-left text-xs sm:text-sm hover:bg-[#F5F5F5] dark:hover:bg-[#171717] transition-colors flex items-start gap-2.5 cursor-pointer"
-                  >
-                    <MapPin className="w-4 h-4 shrink-0 mt-0.5 text-[#525252] dark:text-[#A3A3A3]" aria-hidden="true" />
-                    <span>{pred.text.text}</span>
-                  </button>
-                </li>
-              );
-            })}
+            {searchResults.map((item) => (
+              <li key={item.place_id}>
+                <button
+                  type="button"
+                  onClick={() => handleSelectSearchResult(item)}
+                  className="w-full min-h-[48px] px-3.5 py-2.5 text-left text-xs sm:text-sm hover:bg-[#F5F5F5] dark:hover:bg-[#171717] transition-colors flex items-start gap-2.5 cursor-pointer"
+                >
+                  <MapPin
+                    className="w-4 h-4 shrink-0 mt-0.5 text-[#525252] dark:text-[#A3A3A3]"
+                    aria-hidden="true"
+                  />
+                  <span>{item.display_name}</span>
+                </button>
+              </li>
+            ))}
           </ul>
         )}
       </div>
 
-      {/* Interactive Map Container (explicit non-zero height) */}
+      {/* Leaflet Map Canvas (explicit non-zero height) */}
       <div
+        ref={mapContainerRef}
         data-testid="lowkey-map-container"
-        className="w-full h-[300px] sm:h-[360px] rounded-xl overflow-hidden border border-[#E5E5E5] dark:border-[#262626] bg-[#E5E5E5] dark:bg-[#262626]"
-      >
-        <GoogleMapCanvas
-          mapId="DEMO_MAP_ID"
-          className="w-full h-full"
-          defaultCenter={defaultViewport.center}
-          defaultZoom={defaultViewport.zoom}
-          gestureHandling="greedy"
-          clickableIcons={false}
-          streetViewControl={false}
-          mapTypeControl={false}
-          fullscreenControl={true}
-          colorScheme={isDark ? ColorScheme.DARK : ColorScheme.LIGHT}
-          internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
-          onClick={handleMapClick}
-        >
-          <MapViewportSync
-            cityArea={cityArea}
-            pickupCoords={pickupCoords}
-            dropoffCoords={dropoffCoords}
-          />
-
-          <RoutePolylineAndDistance
-            origin={pickupCoords}
-            destination={dropoffCoords}
-            strokeColor={isDark ? '#FFFFFF' : '#0A0A0A'}
-            onDistanceKm={onRouteDistanceKm}
-            onRouteStatus={setRouteStatus}
-          />
-
-          {pickupCoords && (
-            <AdvancedMarker
-              position={pickupCoords}
-              draggable={true}
-              title="Titik Jemput (Geser untuk menyesuaikan)"
-              onDragEnd={(e) => handleMarkerDragEnd('pickup', e)}
-            >
-              <Pin
-                background="#0A0A0A"
-                borderColor="#FFFFFF"
-                glyphColor="#FFFFFF"
-                glyphText="J"
-                scale={1.15}
-              />
-            </AdvancedMarker>
-          )}
-
-          {dropoffCoords && (
-            <AdvancedMarker
-              position={dropoffCoords}
-              draggable={true}
-              title="Alamat Tujuan (Geser untuk menyesuaikan)"
-              onDragEnd={(e) => handleMarkerDragEnd('dropoff', e)}
-            >
-              <Pin
-                background="#FFFFFF"
-                borderColor="#0A0A0A"
-                glyphColor="#0A0A0A"
-                glyphText="T"
-                scale={1.15}
-              />
-            </AdvancedMarker>
-          )}
-        </GoogleMapCanvas>
-      </div>
+        className="lowkey-leaflet-map w-full h-[300px] sm:h-[360px] rounded-xl overflow-hidden border border-[#E5E5E5] dark:border-[#262626]"
+      />
 
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-[#525252] dark:text-[#A3A3A3]">
         <span>
-          Klik peta untuk menempatkan pin{' '}
+          Klik peta untuk memasang pin{' '}
           <strong className="text-[#0A0A0A] dark:text-[#FFFFFF]">
             {activeTarget === 'pickup' ? 'Jemput (J)' : 'Tujuan (T)'}
           </strong>{' '}
-          atau geser pin yang sudah terpasang.
+          atau geser pin yang terpasang.
         </span>
         {routeStatus && (
           <span className="font-semibold text-[#0A0A0A] dark:text-[#FFFFFF] inline-flex items-center gap-1.5 font-mono-tabular">

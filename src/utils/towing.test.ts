@@ -4,6 +4,7 @@ import {
   buildWhatsAppDispatchUrl,
   calculatePriceBreakdown,
   calculateReviewStats,
+  estimateHaversineKm,
   formatRupiah,
   getGoogleMapsUrl,
   validateOrderInput,
@@ -52,6 +53,14 @@ test('getGoogleMapsUrl formats lat/lng coordinates to 6 decimals', () => {
     getGoogleMapsUrl({ lat: -7.96662, lng: 112.632632 }),
     'https://maps.google.com/?q=-7.966620,112.632632',
   );
+});
+
+test('estimateHaversineKm estimates Malang to Surabaya towing distance sensibly', () => {
+  const km = estimateHaversineKm(
+    { lat: -7.96662, lng: 112.632632 },
+    { lat: -7.257472, lng: 112.752088 },
+  );
+  assert.ok(km >= 80 && km <= 120);
 });
 
 test('buildWhatsAppDispatchUrl routes to 6282142693705 and encodes userPhone and coords', () => {

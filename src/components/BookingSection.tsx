@@ -50,7 +50,6 @@ interface BookingSectionProps {
   step: BookingStep;
   onStepChange: (nextStep: BookingStep) => void;
   onRequireSignIn: () => Promise<User | null>;
-  mapsEnabled?: boolean;
 }
 
 export function BookingSection({
@@ -58,7 +57,6 @@ export function BookingSection({
   step,
   onStepChange,
   onRequireSignIn,
-  mapsEnabled = false,
 }: BookingSectionProps) {
   const [cityArea, setCityArea] = useState<CityArea>('Malang Raya');
   const [pickupAddress, setPickupAddress] = useState('');
@@ -759,15 +757,13 @@ export function BookingSection({
               </p>
             )}
 
-            {mapsEnabled && (
-              <LocationMapPicker
-                cityArea={cityArea}
-                pickupCoords={pickupCoords}
-                dropoffCoords={dropoffCoords}
-                onSelectPoint={handleSelectPointFromMap}
-                onRouteDistanceKm={handleRouteDistanceKm}
-              />
-            )}
+            <LocationMapPicker
+              cityArea={cityArea}
+              pickupCoords={pickupCoords}
+              dropoffCoords={dropoffCoords}
+              onSelectPoint={handleSelectPointFromMap}
+              onRouteDistanceKm={handleRouteDistanceKm}
+            />
 
             {(pickupCoords || dropoffCoords) && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">

@@ -4,7 +4,6 @@
  */
 
 import { useEffect, useState } from 'react';
-import { APIProvider } from '@vis.gl/react-google-maps';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { AlertCircle, X } from 'lucide-react';
 import { BookingSection, type BookingStep } from './components/BookingSection';
@@ -14,16 +13,12 @@ import { ReviewsSection } from './components/ReviewsSection';
 import { TELEPON_DARURAT, TELEPON_DARURAT_DISPLAY } from './config/constants';
 import { auth, signInWithGooglePopup, signOutUser } from './firebase';
 
-const GOOGLE_MAPS_API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '';
-const MAPS_LIBRARIES: ('places' | 'marker' | 'routes')[] = ['places', 'marker', 'routes'];
-
 function LowKeyAppContent() {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [authLoading, setAuthLoading] = useState(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [bookingStep, setBookingStep] = useState<BookingStep>('form');
-  const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
@@ -31,16 +26,6 @@ function LowKeyAppContent() {
       setAuthReady(true);
     });
     return unsubscribe;
-  }, []);
-
-  useEffect(() => {
-    const handleQuotaExceeded = () => {
-      setMapsQuotaExceeded(true);
-    };
-    window.addEventListener('gmp-quota-exceeded', handleQuotaExceeded);
-    return () => {
-      window.removeEventListener('gmp-quota-exceeded', handleQuotaExceeded);
-    };
   }, []);
 
   const handleSignIn = async (): Promise<User | null> => {
@@ -80,23 +65,6 @@ function LowKeyAppContent() {
       id="top"
       className="min-h-screen bg-[#FFFFFF] dark:bg-[#0A0A0A] text-[#0A0A0A] dark:text-[#FFFFFF]"
     >
-      {mapsQuotaExceeded && (
-        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
-          <span>
-            Google Maps Platform quota reached. If you are the app owner, visit{' '}
-            <a
-              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="underline font-semibold text-amber-950 hover:text-amber-800"
-            >
-              maps developer site
-            </a>{' '}
-            for instructions to update your account.
-          </span>
-        </div>
-      )}
-
       <Header
         user={user}
         authReady={authReady}
@@ -138,7 +106,6 @@ function LowKeyAppContent() {
           step={bookingStep}
           onStepChange={setBookingStep}
           onRequireSignIn={handleSignIn}
-          mapsEnabled={Boolean(GOOGLE_MAPS_API_KEY)}
         />
         {bookingStep === 'form' && (
           <ReviewsSection user={user} onRequireSignIn={handleSignIn} />
@@ -165,18 +132,7 @@ function LowKeyAppContent() {
 export default function App() {
   return (
     <ErrorBoundary>
-      {GOOGLE_MAPS_API_KEY ? (
-        <APIProvider
-          apiKey={GOOGLE_MAPS_API_KEY}
-          language="id"
-          region="ID"
-          libraries={MAPS_LIBRARIES}
-        >
-          <LowKeyAppContent />
-        </APIProvider>
-      ) : (
-        <LowKeyAppContent />
-      )}
+      <LowKeyAppContent />
     </ErrorBoundary>
   );
 }

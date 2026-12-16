@@ -208,6 +208,22 @@ export function getGoogleMapsUrl(coords: Coordinates): string {
   return `https://maps.google.com/?q=${coords.lat.toFixed(6)},${coords.lng.toFixed(6)}`;
 }
 
+export function estimateHaversineKm(from: Coordinates, to: Coordinates): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const earthRadiusKm = 6371;
+  const dLat = toRad(to.lat - from.lat);
+  const dLng = toRad(to.lng - from.lng);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(from.lat)) *
+      Math.cos(toRad(to.lat)) *
+      Math.sin(dLng / 2) *
+      Math.sin(dLng / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  const roadEstimate = earthRadiusKm * c * 1.25;
+  return Math.max(LIMITS.MIN_DISTANCE_KM, Math.min(LIMITS.MAX_DISTANCE_KM, Math.round(roadEstimate)));
+}
+
 export function getTargetWhatsAppNumber(cityArea: CityArea): string {
   if (cityArea === 'Surabaya Raya') {
     return WA_ADMIN_SURABAYA;
